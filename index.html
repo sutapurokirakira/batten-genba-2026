@@ -196,8 +196,9 @@ label.f input,label.f select{width:100%;margin-top:7px;padding:11px 13px;border:
   min-height:54px;border-radius:8px;font-weight:900;font-size:16px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;text-decoration:none;padding:12px 14px;text-align:center;
 }
-.btn-save{background:var(--shu);color:#fff;border:2px solid var(--shu-dark);box-shadow:4px 4px 0 var(--ai)}
-.btn-save:active{transform:translate(2px,2px);box-shadow:2px 2px 0 var(--ai)}
+.btn-share{background:var(--shu);color:#fff;border:2px solid var(--shu-dark);box-shadow:4px 4px 0 var(--ai)}
+.btn-share:active{transform:translate(2px,2px);box-shadow:2px 2px 0 var(--ai)}
+.btn-save{background:var(--ai);color:#fff;border:2px solid var(--ai2)}
 .btn-x{background:#000;color:#fff;border:2px solid #000}
 .btn-copy{background:var(--paper);color:var(--ai);border:2px solid var(--ai)}
 .copied{color:#1b7a43;font-weight:700;font-size:13.5px;min-height:20px;margin:0;text-align:center}
@@ -382,11 +383,13 @@ label.f input,label.f select{width:100%;margin-top:7px;padding:11px 13px;border:
         <div class="result-layout">
           <canvas id="resultCanvas" width="1080" height="2120" aria-label="2026年のリザルト画像プレビュー"></canvas>
           <div class="result-actions">
+            <button type="button" class="btn-share" id="shareResult">画像とリンクを投稿</button>
+            <p class="result-note">スマホでは共有シートが開きます。Xを選ぶと、都道府県地図入りのリザルト画像とサイトのリンクを一緒に投稿できます。PCなど共有が使えない環境では、画像を保存してXの投稿画面を開くので、保存した画像を添付してください。</p>
             <button type="button" class="btn-save" id="savePng">PNGを保存する</button>
             <a class="btn-x" id="xPost" href="#" target="_blank" rel="noopener">Xの投稿画面を開く</a>
             <button type="button" class="btn-copy" id="copyText">投稿文をコピー</button>
             <p class="copied" id="copiedMsg" aria-live="polite"></p>
-            <p class="result-note">Xの投稿画面には本文だけが入るので、保存した画像を添付してください。隊員名と推しメンは「集計」の隊員証で変更できます。</p>
+            <p class="result-note">隊員名と推しメンは「集計」の隊員証で変更できます。</p>
           </div>
         </div>
       </section>
@@ -410,6 +413,7 @@ var MEMBERS = [
 ];
 var MEMBER_COLOR = {};
 MEMBERS.forEach(function(m){ MEMBER_COLOR[m.name]=m.color; });
+var SITE_URL = "https://sutapurokirakira.github.io/batten-genba-2026/";
 var LS_KEY = "batten-genba-2026-v1";
 var state = { checked:{}, name:"", oshi:"箱推し" };
 try {
@@ -465,8 +469,8 @@ function renderOshi(){
   document.getElementById("oshiName").textContent = m.name;
   document.getElementById("oshiColorLabel").textContent = m.colorLabel;
 }
-nameInput.addEventListener("input",function(){ state.name=nameInput.value.slice(0,20); save(); if(currentTab==="result") drawResult(); });
-oshiSelect.addEventListener("change",function(){ state.oshi=oshiSelect.value; save(); renderOshi(); if(currentTab==="result") drawResult(); });
+nameInput.addEventListener("input",function(){ state.name=nameInput.value.slice(0,20); save(); refreshXLink(); if(currentTab==="result") drawResult(); });
+oshiSelect.addEventListener("change",function(){ state.oshi=oshiSelect.value; save(); renderOshi(); refreshXLink(); if(currentTab==="result") drawResult(); });
 renderOshi();
 
 /* ===== filters ===== */
@@ -827,9 +831,12 @@ function drawResult(){
   });
 
   /* footer */
-  ctx.fillStyle="#6d6a5e"; ctx.font="500 23px "+sans;
-  ctx.fillText("特典会・撮影会のみは複数部でも1件／オンライン除外／ソロ・一部メンバー出演を含む",96,H-118);
-  ctx.fillText("2026年12月17日時点で発表済みの年内現場"+EVENTS.length+"件が対象",96,H-78);
+  ctx.fillStyle="#6d6a5e"; ctx.font="500 22px "+sans;
+  ctx.fillText("特典会・撮影会のみは複数部でも1件／オンライン除外／ソロ・一部メンバー出演を含む",96,H-148);
+  ctx.fillText("2026年12月17日時点で発表済みの年内現場"+EVENTS.length+"件が対象",96,H-112);
+  ctx.fillStyle=SHU; ctx.font="900 23px "+sans;
+  ctx.fillText(SITE_URL,96,H-76);
+  scheduleShareFile();
 }
 function postText(){
   var s=stats(), lines=[];
@@ -837,6 +844,7 @@ function postText(){
   if(state.name) lines.push(state.name+"（推しメン："+state.oshi+"）");
   else lines.push("推しメン："+state.oshi);
   lines.push(s.count+"現場 / "+s.days+"日参加 / "+s.prefCount+"都道府県");
+  lines.push(SITE_URL);
   lines.push("#ばってん少女隊 #現場手帖2026");
   return lines.join("\n");
 }
@@ -844,23 +852,116 @@ function refreshXLink(){
   document.getElementById("xPost").href=
     "https://twitter.com/intent/tweet?text="+encodeURIComponent(postText());
 }
-refreshXLink();
-drawResult();
-if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ drawResult(); });
-document.getElementById("savePng").addEventListener("click",function(){
-  drawResult(); refreshXLink();
+/* ===== share result image + site link =====
+   Pre-generate the PNG File after each draw so navigator.share can be
+   called synchronously from the tap (iOS Safari requires a user gesture). */
+var shareFile=null, shareFileKey="", shareTimer=null;
+function shareKey(){ return postText(); }
+function scheduleShareFile(){
+  if(typeof File==="undefined") return;
+  var key=shareKey();
+  clearTimeout(shareTimer);
+  shareTimer=setTimeout(function(){
+    var canvas=document.getElementById("resultCanvas");
+    if(!canvas.toBlob) return;
+    canvas.toBlob(function(blob){
+      if(!blob) return;
+      try{
+        shareFile=new File([blob],"batten-genba-techo-2026.png",{type:"image/png"});
+        shareFileKey=key;
+      }catch(e){ shareFile=null; }
+    },"image/png");
+  },250);
+}
+function canShareFile(file){
+  if(!navigator.share || !navigator.canShare || !file) return false;
+  try{ return navigator.canShare({files:[file]}); }catch(e){ return false; }
+}
+function downloadPng(file){
   var canvas=document.getElementById("resultCanvas");
   var done=function(url){
     var a=document.createElement("a");
     a.href=url; a.download="batten-genba-techo-2026.png";
     document.body.appendChild(a); a.click(); a.remove();
   };
+  if(file){ done(URL.createObjectURL(file)); return; }
   if(canvas.toBlob){
     canvas.toBlob(function(blob){
       if(blob) done(URL.createObjectURL(blob));
       else done(canvas.toDataURL("image/png"));
     },"image/png");
   } else done(canvas.toDataURL("image/png"));
+}
+function fallbackShare(msg){
+  /* PC etc.: save the PNG, then open X intent (text + site URL included).
+     Open X first while still in the tap gesture so pop-up blockers allow it,
+     unless the PNG is already cached and can download synchronously. */
+  var intent="https://twitter.com/intent/tweet?text="+encodeURIComponent(postText());
+  var cached=(shareFile && shareFileKey===shareKey()) ? shareFile : null;
+  if(cached){
+    downloadPng(cached);
+    window.open(intent,"_blank","noopener");
+  } else {
+    window.open(intent,"_blank","noopener");
+    drawResult();
+    downloadPng(null);
+  }
+  msg.textContent="画像を保存しました。Xの投稿画面で保存した画像を添付してください";
+}
+document.getElementById("shareResult").addEventListener("click",function(){
+  var msg=document.getElementById("copiedMsg");
+  msg.textContent="";
+  refreshXLink();
+  var file=(shareFile && shareFileKey===shareKey()) ? shareFile : null;
+  if(file && canShareFile(file)){
+    navigator.share({
+      files:[file],
+      text:postText(),
+      title:"ばってん現場手帖 2026"
+    }).catch(function(err){
+      if(err && err.name==="AbortError") return; /* user cancelled: stay silent */
+      fallbackShare(msg);
+    });
+    return;
+  }
+  if(navigator.share && typeof File!=="undefined"){
+    /* Share API exists but the file is not ready yet: generate, then try.
+       If the gesture has expired, fall back to save + X intent. */
+    drawResult();
+    var canvas=document.getElementById("resultCanvas");
+    if(canvas.toBlob){
+      canvas.toBlob(function(blob){
+        var fresh=null;
+        if(blob){
+          try{ fresh=new File([blob],"batten-genba-techo-2026.png",{type:"image/png"}); }catch(e){}
+        }
+        if(fresh && canShareFile(fresh)){
+          shareFile=fresh; shareFileKey=shareKey();
+          navigator.share({
+            files:[fresh],
+            text:postText(),
+            title:"ばってん現場手帖 2026"
+          }).catch(function(err){
+            if(err && err.name==="AbortError") return;
+            fallbackShare(msg);
+          });
+        } else {
+          fallbackShare(msg);
+        }
+      },"image/png");
+      return;
+    }
+  }
+  fallbackShare(msg);
+});
+refreshXLink();
+drawResult();
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ drawResult(); });
+document.getElementById("savePng").addEventListener("click",function(){
+  refreshXLink();
+  if(shareFile && shareFileKey===shareKey()){ downloadPng(shareFile); return; }
+  drawResult();
+  downloadPng(null);
 });
 document.getElementById("copyText").addEventListener("click",function(){
   var text=postText(), msg=document.getElementById("copiedMsg");
